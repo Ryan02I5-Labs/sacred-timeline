@@ -1,0 +1,56 @@
+# Replays the repository on Linux, macOS and Windows, and checks that the script rebuilds
+# this history, every branch and tag on GitHub, and the files it writes. Manual only, five minutes per job at most, to keep runner costs small.
+name: replay
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Replay
+        run: |
+          git --version
+          mkdir -p ../replay
+          bash scripts/reenact.sh ../replay/multiverse > ../replay/transcript.txt 2>&1
+          cat ../replay/transcript.txt
+      - name: The replay must rebuild this history
+        run: |
+          origin=../replay/multiverse.origin.git
+          git --git-dir="$origin" archive main > ../replay/rebuilt.tar
+          mkdir ../replay/rebuilt && tar -xf ../replay/rebuilt.tar -C ../replay/rebuilt
+          for f in $(tar -tf ../replay/rebuilt.tar | grep -v '/$'); do
+            cmp "../replay/rebuilt/$f" "$f"
+          done
+          rebuilt=$(git --git-dir="$origin" rev-parse main)
+          echo "this commit: $GITHUB_SHA"
+          echo "rebuilt:     $rebuilt"
+          test "$rebuilt" = "$GITHUB_SHA"
+      - name: Every ref on GitHub must match the rebuilt origin
+        run: |
+          origin=../replay/multiverse.origin.git
+          # actions/checkout with fetch-depth: 0 already fetched every branch and tag.
+          # Tags are compared as tag objects, not the commits they point to.
+          git --git-dir="$origin" for-each-ref --format='%(objectname) %(refname)' \
+            refs/heads refs/tags | sort > ../replay/rebuilt-refs.txt
+          git for-each-ref --format='%(objectname) %(refname)' \
+            refs/tags refs/remotes/origin/main refs/remotes/origin/earth-1438 |
+            sed 's#refs/remotes/origin/#refs/heads/#' | sort > ../replay/github-refs.txt
+          cat ../replay/rebuilt-refs.txt
+          diff -u ../replay/github-refs.txt ../replay/rebuilt-refs.txt
